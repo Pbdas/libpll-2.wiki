@@ -1,7 +1,5 @@
 Passing `PLL_ATTRIB_LIMIT_MEMORY` as an attribute to `pll_partition_create` enables CLV management. This is a feature which allows the user to set how many CLVs a partition should keep in memory at any one point.
 
-## Usage
-
 ## Internals
 ### Terminology
 As it is implemented, this mode adds a layer of indirection when accessing the address of a CLV, which maps from the classical index of a CLV (here `clv_id`), to an internal index in the (reduced size) CLV buffer of the partition. This leads to some new terminology:
@@ -23,5 +21,35 @@ Now unless there are enough slots for every addressable CLV ID (defeating the pu
 The CLV manager has the following replacement strategy callback functions:
 - `strat_replace(..., clv_id)` gets called when all slots are occupied, and returns a `slot_id` which is now associated with the given `clv_id`
 - (optional) `strat_update_slot(..., slot_id, clv_id)` gets called when the manager updates the information associated with a slot
-- (optional) `strat_data_dealloc` deallocate any data that is specific to the replacement strategy. (the CLV manager struct has a void* that the replacement strategy can use to keep track of additional information)
+- (optional) `strat_data_dealloc` deallocate any data that is specific to the replacement strategy. (the CLV manager struct has a `data void*` that the replacement strategy can use to keep track of additional information)
 
+By default, the CLV manager uses the Minimum Recomputation Cost (MRC) strategy, which selects the slot reuse based on the subtree size of the slotted CLV (the idea being that larger subtrees will take longer to recompute). To this end this strategy uses the `data void*` to store the recomputation cost of each slot (and the cost of each addressable CLV which this is based on), which it keeps updated using the `strat_update_slot` callback function.
+
+## Usage
+The CLV management mode is built to be as transparent as possible, however there is still some code needed to make it work. Here we will go through the additional steps, one at a time. Starting with the creation of the partition:
+
+```C
+attributes |= PLL_ATTRIB_LIMIT_MEMORY;
+attributes |= PLL_ATTRIB_PATTERN_TIP;
+partition = pll_partition_create(taxa_count,           /* tip nodes */
+                                 taxa_count - 2,       /* inner nodes / number of CLVs */
+                                 states,
+                                 sites,
+                                 rate_matrices,        /* rate matrices */
+                                 2*taxa_count - 3,     /* prob matrices */
+                                 rate_cats,            /* rate categories */
+                                 taxa_count - 2,       /* scale buffers */
+                                 attributes);
+```
+Note:
+- we set the manager flag `PLL_ATTRIB_LIMIT_MEMORY`
+- we also set the `PLL_ATTRIB_PATTERN_TIP` flag (currently mandatory if you want to use the manager)
+- the `partition_create` call is unchanged with regards to the number of allocated CLVs
+With the manager enabled, the second parameter is in fact, in our terminology, the number of **addressable** CLVs. As we do not tell the `partition_create` call how many CLVs we *actually* want to allocate space for, at this point, the **CLV buffer of the partition will be unallocated**.
+
+Because of this, in the very next step we call a function that both sets up the CLV manager, as well as allocates the partition's CLV buffer:
+```C
+size_t const low_clv_num = ceil(log2(tree->tip_count)) + 2;
+pll_clv_manager_init(partition, low_clv_num, NULL, NULL, NULL);
+```
+Along with the pointer to our partition, this function takes the actual number of slots to be allocated (as well as optional pointers to the replacement strategy callbacks, which default to the aforementioned MRC strategy).
