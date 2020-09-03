@@ -52,4 +52,24 @@ Because of this, in the very next step we call a function that both sets up the 
 size_t const low_clv_num = ceil(log2(tree->tip_count)) + 2;
 pll_clv_manager_init(partition, low_clv_num, NULL, NULL, NULL);
 ```
-Along with the pointer to our partition, this function takes the actual number of slots to be allocated (as well as optional pointers to the replacement strategy callbacks, which default to the aforementioned MRC strategy).
+Along with the pointer to our partition, this function takes the actual number of slots to be allocated (as well as optional pointers to the replacement strategy callbacks, which default to the aforementioned MRC strategy). In this example we set this number to the theoretical minimum of `log(n) + 2`, where `n` is the number of tips/leaves in the tree.
+
+Currently this also needs to be followed by a call to initialize the default replacement strategy (if used):
+```C
+pll_clv_manager_MRC_strategy_init(partition->clv_man, tree)
+```
+Here the tree is passed to the function, as the strategy needs to determine the subtree sizes associated with each CLV.
+
+After this, there is one major change that results from the use of the theoretical minimum of allocated CLVs (`log(n) + 2`), which is that we need to change the way we traverse the tree, as we now need to always traverse into the [largest subtree first](https://pdfs.semanticscholar.org/9d05/f1b0213cf49c5b1f4703041f75067c565da9.pdf).
+
+To this end we supply a (more or less drop-in) replacement function for `pll_utree_traverse`:
+```C
+pll_utree_traverse_lsf(tree,
+                      PLL_TREE_TRAVERSE_POSTORDER,
+                      cb_full_traversal,
+                      travbuffer,
+                      &traversal_size);
+```
+After this, subsequent functions like  `pll_utree_create_operations` and `pll_update_partials` can be called as usual, without any change required. Note however, that more vigilance is still required if your code is more advanced. For example:
+- When using MRC replacement, any topology change requires a recomputation of the subtree sizes (and an update to the MRC cost arrays). See: `pll_utree_set_all_subtree_sizes`
+- `partition->clv[clv_id]` will either result in a segfault, or return the wrong CLV (unless you're really lucky), so any CLV accesses need to be indirect, using `pll_get_clv_reading` and `pll_get_clv_writing`. Use with caution.
